@@ -1,5 +1,7 @@
+import { ChatBarButton } from "@api/ChatButtons";
+import { UploadIcon } from "@components/Icons";
 import definePlugin, { PluginNative } from "@utils/types";
-import { SelectedChannelStore, showToast } from "@webpack/common";
+import { DraftType, SelectedChannelStore, showToast, UploadHandler } from "@webpack/common";
 
 import { LIMIT, MAX_INPUT, mediaKind, TARGET } from "./media";
 
@@ -51,10 +53,57 @@ async function shrink(file: File) {
     return new File([blob], name, { type: blob.type });
 }
 
+async function prepare(files: File[] | FileList) {
+    if (busy) {
+        showToast({ text: "Compression in progress. Attach these files again when it finishes.", variant: "critical" });
+        return;
+    }
+    busy = true;
+    const channel = SelectedChannelStore.getChannelId();
+    try {
+        const output: File[] = [];
+        for (const file of Array.from(files)) {
+            output.push(await shrink(file));
+            if (channel !== SelectedChannelStore.getChannelId())
+                throw new Error("Channel changed. Attach the files again in the intended channel.");
+        }
+        return output;
+    } catch (error) {
+        const message = error instanceof Error ? error.message : "Could not compress media.";
+        showToast({ text: "Upload cancelled. " + message, variant: "critical" });
+    } finally {
+        busy = false;
+    }
+}
+
 export default definePlugin({
     name: "AutoCompressor",
     description: "Compress oversized media locally before Discord checks the 10 MB attachment limit.",
     authors: [{ name: "niceguys72", id: 0n }],
+
+    chatBarButton: {
+        icon: UploadIcon,
+        render({ channel, isMainChat, disabled, type }) {
+            if (!isMainChat || disabled || !type.attachments) return null;
+            return (
+                <ChatBarButton tooltip="Compress and attach" onClick={() => {
+                    const picker = document.createElement("input");
+                    picker.type = "file";
+                    picker.multiple = true;
+                    picker.accept = "video/*,audio/*,image/*,.mkv,.avi";
+                    picker.onchange = async () => {
+                        if (!picker.files?.length || channel.id !== SelectedChannelStore.getChannelId()) return;
+                        const files = await prepare(picker.files);
+                        if (files?.length && channel.id === SelectedChannelStore.getChannelId())
+                            await UploadHandler.promptToUpload(files, channel, DraftType.ChannelMessage);
+                    };
+                    picker.click();
+                }}>
+                    <UploadIcon height={20} width={20} />
+                </ChatBarButton>
+            );
+        }
+    },
 
     // Match the same upload prompt as Vencord's UploadHandler. Replace only
     // the files argument so Discord retains the channel, draft and metadata.
@@ -71,26 +120,5 @@ export default definePlugin({
             && Array.from(files).some(file => file instanceof File && mediaKind(file));
     },
 
-    async prepare(files: File[] | FileList) {
-        if (busy) {
-            showToast({ text: "Compression in progress. Attach these files again when it finishes.", variant: "critical" });
-            return;
-        }
-        busy = true;
-        const channel = SelectedChannelStore.getChannelId();
-        try {
-            const output: File[] = [];
-            for (const file of Array.from(files)) {
-                output.push(await shrink(file));
-                if (channel !== SelectedChannelStore.getChannelId())
-                    throw new Error("Channel changed. Attach the files again in the intended channel.");
-            }
-            return output;
-        } catch (error) {
-            const message = error instanceof Error ? error.message : "Could not compress media.";
-            showToast({ text: "Upload cancelled. " + message, variant: "critical" });
-        } finally {
-            busy = false;
-        }
-    }
+    prepare
 });
